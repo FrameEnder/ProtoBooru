@@ -38,8 +38,33 @@ data class OfflineCollection(
     val savedAt: Long = 0,
     /** The saved posts, in the order the search returned them (for the offline grid). */
     val ids: List<Int> = emptyList(),
+    /**
+     * Keep every post of the search, however many it grows to. Refreshing then picks up
+     * posts that joined it since (new favorites, new uploads with the tag, ...).
+     */
+    val all: Boolean = false,
 ) {
     val key: String get() = if (poolId > 0) "pool:$poolId" else "q:$query"
+
+    /**
+     * Saved with "All" before [all] existed: those stored the search's size at the time as
+     * [max], so refreshing could never go past it and new posts were never picked up. They
+     * are recognised by having been filled exactly to a size the dialog doesn't offer as a
+     * fixed choice.
+     */
+    private val savedAllBeforeFlag: Boolean
+        get() = max > 0 && count == max && max !in FIXED_SIZES
+
+    /** Whether refreshing takes the whole search. */
+    val keepsAll: Boolean get() = all || savedAllBeforeFlag
+
+    /** How many posts a save or refresh takes. */
+    val limit: Int get() = if (keepsAll) Int.MAX_VALUE else max
+
+    companion object {
+        /** The fixed sizes the save dialog offers besides "All". */
+        val FIXED_SIZES = listOf(50, 150, 500, 1000)
+    }
 }
 
 /**
@@ -88,9 +113,12 @@ class OfflineSaver(private val context: Context) {
 
     // ---------------- saving ----------------
 
-    /** Starts saving in the background (from a screen). */
-    fun save(label: String, query: String, max: Int, videos: Boolean, poolId: Int = 0) {
-        start(OfflineCollection(label, query, max, fullImages = true, videos = videos, poolId = poolId))
+    /**
+     * Starts saving in the background (from a screen). With [all], every post of the search
+     * is kept, now and on every refresh, and [max] is ignored.
+     */
+    fun save(label: String, query: String, max: Int, videos: Boolean, poolId: Int = 0, all: Boolean = false) {
+        start(OfflineCollection(label, query, if (all) 0 else max, fullImages = true, videos = videos, poolId = poolId, all = all))
     }
 
     /** Re-saves a remembered collection with its original options. */
@@ -101,10 +129,18 @@ class OfflineSaver(private val context: Context) {
             Graph.toast("Already saving “${progress.value?.label}”")
             return
         }
+        val before = collections().firstOrNull { it.key == c.key }?.ids?.toSet()
         job = Graph.scope.launch(Dispatchers.IO) {
             try {
                 val n = run(c)
-                Graph.toast("Saved $n posts from “${c.label}” for offline")
+                val added = before?.let { old -> collections().firstOrNull { it.key == c.key }?.ids?.count { it !in old } }
+                Graph.toast(
+                    when {
+                        added == null -> "Saved $n posts from “${c.label}” for offline"
+                        added == 0 -> "“${c.label}” is up to date · $n posts"
+                        else -> "“${c.label}”: $added new · $n posts saved"
+                    },
+                )
             } catch (e: CancellationException) {
                 Graph.toast("Stopped saving “${c.label}”")
                 throw e
@@ -127,14 +163,16 @@ class OfflineSaver(private val context: Context) {
             val pageSize = Graph.settings.value.pageSize
             val posts = mutableListOf<Post>()
             var offset = 0
-            while (posts.size < c.max) {
+            val limit = c.limit
+            while (posts.size < limit) {
                 currentCoroutineContext().ensureActive()
                 val page = Graph.api.posts(c.query, offset, pageSize)
                 posts += page.results
                 offset += pageSize
                 if (page.results.isEmpty() || offset >= page.total) break
             }
-            val todo = posts.take(c.max)
+            // Duplicates can appear when the search changes between pages (e.g. a favorite added mid-save).
+            val todo = posts.distinctBy { it.id }.take(limit)
             // Each post's details and files go into the offline library (app storage, never
             // cleared by Android). Details are also fetched through the API so they're cached.
             todo.forEachIndexed { i, p ->
@@ -151,7 +189,16 @@ class OfflineSaver(private val context: Context) {
             }
             // Posts that left the search (e.g. unfavorited) are dropped from this collection.
             Graph.library.prune(c.key, todo.map { it.id }.toSet())
-            remember(c.copy(count = todo.size, savedAt = System.currentTimeMillis(), ids = todo.map { it.id }))
+            // Collections saved with "All" before the flag existed are switched over to it.
+            remember(
+                c.copy(
+                    all = c.keepsAll,
+                    max = if (c.keepsAll) 0 else c.max,
+                    count = todo.size,
+                    savedAt = System.currentTimeMillis(),
+                    ids = todo.map { it.id },
+                ),
+            )
             todo.size
         } finally {
             progress.value = null

@@ -38,8 +38,10 @@ fun SaveOfflineDialog(
     poolId: Int = 0,
     onDismiss: () -> Unit,
 ) {
-    val options = listOf(50, 150, 500, 1000).let { o -> if (total != null) o.filter { it < total } + total else o }.distinct()
-    var max by remember { mutableStateOf(options.firstOrNull { it >= 150 } ?: options.last()) }
+    // Fixed sizes smaller than the search, then "All". All (0 here) keeps every post, also
+    // the ones that join the search later, so refreshing picks up new favorites or uploads.
+    val options = com.frameender.protobooru.data.OfflineCollection.FIXED_SIZES.filter { total == null || it < total } + ALL
+    var max by remember { mutableStateOf(options.firstOrNull { it >= 150 } ?: ALL) }
     var videos by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -54,13 +56,21 @@ fun SaveOfflineDialog(
                 Text("How many posts", style = MaterialTheme.typography.labelMedium, color = Ink.TextDim, modifier = Modifier.padding(top = 12.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     options.forEach { n ->
-                        FilterChip(max == n, { max = n }, { Text(if (n == total) "All ${Format.count(n)}" else Format.count(n)) })
+                        FilterChip(
+                            max == n, { max = n },
+                            { Text(if (n == ALL) (if (total != null) "All ${Format.count(total)}" else "All") else Format.count(n)) },
+                        )
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(videos, { videos = it })
                     Text("Include videos", style = MaterialTheme.typography.bodyMedium)
                 }
+                Text(
+                    if (max == ALL) "Refreshing keeps it complete: posts added to this search later are saved too."
+                    else "Refreshing keeps the newest ${Format.count(max)} posts of this search.",
+                    style = MaterialTheme.typography.bodySmall, color = Ink.TextDim, modifier = Modifier.padding(bottom = 4.dp),
+                )
                 Text(
                     "Pictures and GIFs are always saved. While offline, only saved posts are shown, " +
                         if (videos) "videos included. Videos can take a lot of space." else "so videos won't appear unless you include them.",
@@ -70,7 +80,7 @@ fun SaveOfflineDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                Graph.offlineSaver.save(label, query, max, videos, poolId)
+                Graph.offlineSaver.save(label, query, max, videos, poolId, all = max == ALL)
                 onDismiss()
             }) { Text("Save", maxLines = 1) }
         },
@@ -78,3 +88,6 @@ fun SaveOfflineDialog(
         containerColor = Ink.Surface2,
     )
 }
+
+/** The "All" choice in [SaveOfflineDialog]. */
+private const val ALL = 0

@@ -683,7 +683,8 @@ private fun CollectionRow(c: OfflineCollection, busy: Boolean, bytes: Long? = nu
         Column(Modifier.weight(1f)) {
             Text(c.label, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                "${c.count} posts · " + (bytes?.let { Format.bytes(it) + " · " } ?: "") +
+                "${c.count} posts" + (if (c.keepsAll) " (all)" else " (newest ${Format.count(c.max)})") + " · " +
+                    (bytes?.let { Format.bytes(it) + " · " } ?: "") +
                     (if (c.videos) "pictures & videos" else "pictures") +
                     (if (c.savedAt > 0) " · " + Format.agoMillis(c.savedAt) else ""),
                 style = MaterialTheme.typography.bodySmall, color = Ink.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis,
